@@ -320,11 +320,61 @@ export const getWFS = async (req, res) => {
   }
 };
 
-//WMS
+// Proxy helper: forward WMS response (GetMap / GetCapabilities / GetFeatureInfo, etc.)
+const proxyWMS = async (workspace, queryParams, res) => {
+  const geoserverHost = process.env.GEOSERVER_HOST;
+  const url = `${geoserverHost}/${workspace}/wms?${queryParams.toString()}`;
+
+  const response = await fetch(url, {
+    headers: {
+      "Accept-Encoding": "identity",
+    },
+  });
+
+  res.status(response.status);
+
+  response.headers.forEach((value, name) => {
+    if (name.toLowerCase() !== "content-encoding") {
+      res.setHeader(name, value);
+    }
+  });
+
+  const buffer = Buffer.from(await response.arrayBuffer());
+  res.send(buffer);
+};
+
+// WMS workspace-root (Leaflet tiles / carrusel multi-layer): /wms/:workspace?...&layers=...
+export const getWMSWorkspace = async (req, res) => {
+  try {
+    const { workspace } = req.params;
+
+    if (!workspace) {
+      return res.status(400).json({ error: "Workspace requerido" });
+    }
+
+    const queryParams = new URLSearchParams(req.query);
+
+    const requestType =
+      queryParams.get("REQUEST") || queryParams.get("request");
+
+    if (!requestType) {
+      queryParams.set("SERVICE", "WMS");
+      queryParams.set("VERSION", "1.1.1");
+      queryParams.set("REQUEST", "GetCapabilities");
+    }
+
+    // Reenvía query tal cual (layers multi-capa, viewparams, bbox, etc.)
+    await proxyWMS(workspace, queryParams, res);
+  } catch (err) {
+    console.error("WMS workspace proxy error:", err);
+    res.status(500).json({ error: "Error proxy WMS" });
+  }
+};
+
+// WMS path-style: /wms/:workspace/:layer
 export const getWMS = async (req, res) => {
   try {
     const { workspace, layer } = req.params;
-    const geoserverHost = process.env.GEOSERVER_HOST;
 
     if (!workspace || !layer) {
       return res.status(400).json({ error: "Workspace y capa requeridos" });
@@ -343,31 +393,14 @@ export const getWMS = async (req, res) => {
     }
 
     if (
-    requestType?.toUpperCase() === "GETMAP" &&
-      !queryParams.has("LAYERS")
+      requestType?.toUpperCase() === "GETMAP" &&
+      !queryParams.has("LAYERS") &&
+      !queryParams.has("layers")
     ) {
       queryParams.set("LAYERS", `${workspace}:${layer}`);
     }
 
-    const url = `${geoserverHost}/${workspace}/wms?${queryParams.toString()}`;
-
-    const response = await fetch(url, {
-      headers: {
-        'Accept-Encoding': 'identity' 
-      }
-    });
-
-    res.status(response.status);
-
-    response.headers.forEach((value, name) => {
-      if (name.toLowerCase() !== 'content-encoding') {
-        res.setHeader(name, value);
-      }
-    });
-
-    const buffer = Buffer.from(await response.arrayBuffer());
-    res.send(buffer);
-
+    await proxyWMS(workspace, queryParams, res);
   } catch (err) {
     console.error("WMS proxy error:", err);
     res.status(500).json({ error: "Error proxy WMS" });
